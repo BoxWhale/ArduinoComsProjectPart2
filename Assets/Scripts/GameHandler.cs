@@ -42,6 +42,7 @@ public class ArduinoData
 public class GameHandler : MonoBehaviour
 {
     public int udpPort = 8888;
+    public string arduinoIp = "192.168.4.1";
     public ArduinoData latestData;
 
     public GameObject[] bitLigts;
@@ -120,6 +121,31 @@ public class GameHandler : MonoBehaviour
         if (!string.IsNullOrEmpty(newestJson))
         {
             ProcessPacket(newestJson);
+        }
+
+        if (Input.GetKeyDown(KeyCode.Space))
+        {
+            SendRestartCommand();
+        }
+    }
+
+    public void SendRestartCommand()
+    {
+        if (_client == null)
+        {
+            Debug.LogWarning("UDP client is not initialized; cannot send RESTART.", this);
+            return;
+        }
+
+        try
+        {
+            byte[] payload = Encoding.UTF8.GetBytes("RESTART");
+            _client.Send(payload, payload.Length, arduinoIp, udpPort);
+            Debug.Log($"Sent RESTART command to {arduinoIp}:{udpPort}");
+        }
+        catch (Exception ex)
+        {
+            Debug.LogError($"Failed to send RESTART command: {ex.Message}", this);
         }
     }
 
