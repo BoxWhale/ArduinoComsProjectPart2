@@ -1,5 +1,7 @@
 #include <LiquidCrystal_I2C.h>
 #include <math.h>
+#include <WiFiS3.h>
+#include <WiFiUdp.h>
 
 enum GameState {
   ACTIVE,
@@ -14,7 +16,7 @@ enum WinState {
 
 #define GAME_TIME 301
 #define WIN_DIGIT 42
-#define APin 2
+#define APin 2 
 #define BPin 3
 #define CPin 4
 #define DPin 5
@@ -22,7 +24,7 @@ enum WinState {
 #define FPin 7
 #define GPin 8
 #define HPin 9
-#define CheckPin 13
+#define CheckPin A3
 
 #define LED_PROX_1 10
 #define LED_PROX_2 11
@@ -35,11 +37,30 @@ enum WinState {
 #define MAX_TIME_COUNTDOWN 1000
 #define MIN_TIME_COUNTDOWN 1
 
+#define UDP_PORT 8888
+#define SSID "PF2_Embedded"
+#define PASS "bLwgiVDMcePR!VkDGB2rziFmw3q6WK6r"
+
 LiquidCrystal_I2C lcd(0x27, 16, 2);
+WiFiUDP udp;
+
+const IPAddress broadcastIp(192, 168, 4, 255);
 
 int timeLeft;
-int A{}, B{}, C{}, D{}, E{}, valF{}, G{}, H{}, Check{};
-int LastReadCheck{};
+
+const int bitPins[8] = {APin, BPin, CPin, DPin, EPin, FPin, GPin, HPin};
+int bitState[8] = {
+  0,
+  (WIN_DIGIT >> 6) & 1, // B
+  (WIN_DIGIT >> 5) & 1, // C
+  (WIN_DIGIT >> 4) & 1, // D
+  0, 0, 0, 0
+};
+int lastBitReads[8] = {HIGH, HIGH, HIGH, HIGH, HIGH, HIGH, HIGH, HIGH};
+int LastReadCheck = HIGH;
+
+int A{}, B{bitState[1]}, C{bitState[2]}, D{bitState[3]}, E{}, valF{}, G{}, H{}, Check{};
+
 GameState currentState;
 WinState currentWinState;
 unsigned long readInputMs, constructBinaryMs, checkWinConditionMs, updateTimerMs, updateLCDDisplayMs, showWrongMessageMs, pushInfoMs, updateIndicatorsMs;
@@ -52,15 +73,6 @@ int lastKnownTime{};
 char lastKnownBinary[9] = "";
 int currentDecimalValue{};
 int Prox_1{}, Prox_2{}, Prox_3{};
-
-int lastGameState = -1;
-int lastWinState = -1;
-bool lastShowWrong = false;
-int lastTimeSent = -1;
-char lastSentBinary[9] = "";
-int lastProx1 = -1;
-int lastProx2 = -1;
-int lastProx3 = -1;
 
 bool waitMillis(unsigned long* t, long waitMillis) {
   if ((millis() - *t) > waitMillis) {
@@ -78,19 +90,27 @@ float getBellCurveValue(float x) {
 }
 
 void readInput() {
-  A = digitalRead(APin);
-  B = digitalRead(BPin);
-  C = digitalRead(CPin);
-  D = digitalRead(DPin);
-  E = digitalRead(EPin);
-  valF = digitalRead(FPin);
-  G = digitalRead(GPin);
-  H = digitalRead(HPin);
-  int CheckRead = digitalRead(CheckPin);
+  for (int i = 0; i < 8; i++) {
+    int currentRead = digitalRead(bitPins[i]);
 
-  if (CheckRead == HIGH && LastReadCheck == LOW) {
-    if (Check == HIGH) Check = LOW;
-    else if (Check == LOW) Check = HIGH;
+    if (currentRead == LOW && lastBitReads[i] == HIGH) {
+      bitState[i] = !bitState[i];
+    }
+    lastBitReads[i] = currentRead;
+  }
+
+  A = bitState[0];
+  B = bitState[1];
+  C = bitState[2];
+  D = bitState[3];
+  E = bitState[4];
+  valF = bitState[5];
+  G = bitState[6];
+  H = bitState[7];
+
+  int CheckRead = digitalRead(CheckPin);
+  if (CheckRead == LOW && LastReadCheck == HIGH) {
+    Check = HIGH;
   }
   LastReadCheck = CheckRead;
 }
@@ -167,7 +187,7 @@ void checkWinCondition() {
   }
 
   Check = LOW;
-  timerCountDown = timerCountDown / 2;
+  timerCountDown = max(timerCountDown / 2, MIN_TIME_COUNTDOWN);
   if (timeLeft <= 0) {
     timeLeft = 0;
     triggerLoseState();
@@ -183,6 +203,7 @@ void updateProximityIndicators() {
     digitalWrite(LED_PROX_1, LOW);
     digitalWrite(LED_PROX_2, LOW);
     digitalWrite(LED_PROX_3, LOW);
+    Prox_1 = Prox_2 = Prox_3 = LOW;
     return;
   }
 
@@ -196,55 +217,101 @@ void updateProximityIndicators() {
   digitalWrite(LED_PROX_3, Prox_3);
 }
 
-void pushGameState() {
-  char jsonBuffer[80];
-  snprintf(jsonBuffer, sizeof(jsonBuffer), "{\"type\":1,\"GAME_STATE\":%d,\"WIN_STATE\":%d,\"WRONG\":%d}", currentState, currentWinState, ShowWrong);
-  Serial.println(jsonBuffer);
+void broadcastState() {
+  if (WiFi.status() != WL_AP_CONNECTED) return;
+  char jsonBuffer[128];
+  snprintf(jsonBuffer, sizeof(jsonBuffer),
+    "{\"state\":%d,\"win\":%d,\"wrong\":%d,\"time\":%d,\"val\":%d,\"p1\":%d,\"p2\":%d,\"p3\":%d}",
+    currentState, currentWinState, ShowWrong, timeLeft, currentDecimalValue, Prox_1, Prox_2, Prox_3
+  );
+
+  udp.beginPacket(broadcastIp, UDP_PORT);
+  udp.print(jsonBuffer);
+  udp.endPacket();
+  Serial.println("Sent packet...");
 }
 
-void pushTime() {
-  char jsonBuffer[40];
-  snprintf(jsonBuffer, sizeof(jsonBuffer), "{\"type\":2,\"TIME\":%d}", timeLeft);
-  Serial.println(jsonBuffer);
-}
+void restartGame() {
+  timeLeft = GAME_TIME;
+  currentState = ACTIVE;
+  currentWinState = NOT_CONCLUDED;
+  timerCountDown = MAX_TIME_COUNTDOWN;
+  ShowWrong = false;
+  WrongCounter = WRONG_COUNTER;
+  Check = LOW;
 
-void pushSwitches() {
-  char jsonBuffer[120];
-  snprintf(jsonBuffer, sizeof(jsonBuffer), "{\"type\":3,\"A\":%d,\"B\":%d,\"C\":%d,\"D\":%d,\"E\":%d,\"F\":%d,\"G\":%d,\"H\":%d}", A, B, C, D, E, valF, G, H);
-  Serial.println(jsonBuffer);
-}
-
-void pushProximity() {
-  char jsonBuffer[80];
-  snprintf(jsonBuffer, sizeof(jsonBuffer), "{\"type\":4,\"PROX_1\":%d,\"PROX_2\":%d,\"PROX_3\":%d}", Prox_1, Prox_2, Prox_3);
-  Serial.println(jsonBuffer);
-}
-
-void checkAndPushUART() {
-  if (currentState != lastGameState || currentWinState != lastWinState || ShowWrong != lastShowWrong) {
-    pushGameState();
-    lastGameState = currentState;
-    lastWinState = currentWinState;
-    lastShowWrong = ShowWrong;
+  for (int i = 0; i < 8; i++) {
+    bitState[i] = 0;
+    lastBitReads[i] = digitalRead(bitPins[i]);
   }
-  if (timeLeft != lastTimeSent) {
-    pushTime();
-    lastTimeSent = timeLeft;
-  }
-  if (strcmp(binaryConstruct, lastSentBinary) != 0) {
-    pushSwitches();
-    strcpy(lastSentBinary, binaryConstruct);
-  }
-  if (Prox_1 != lastProx1 || Prox_2 != lastProx2 || Prox_3 != lastProx3) {
-    pushProximity();
-    lastProx1 = Prox_1;
-    lastProx2 = Prox_2;
-    lastProx3 = Prox_3;
+  bitState[1] = (WIN_DIGIT >> 6) & 1; // B
+  bitState[2] = (WIN_DIGIT >> 5) & 1; // C
+  bitState[3] = (WIN_DIGIT >> 4) & 1; // D
+
+  LastReadCheck = digitalRead(CheckPin);
+  A = bitState[0];
+  B = bitState[1];
+  C = bitState[2];
+  D = bitState[3];
+  E = bitState[4];
+  valF = bitState[5];
+  G = bitState[6];
+  H = bitState[7];
+
+  Prox_1 = Prox_2 = Prox_3 = LOW;
+  digitalWrite(LED_PROX_1, LOW);
+  digitalWrite(LED_PROX_2, LOW);
+  digitalWrite(LED_PROX_3, LOW);
+  digitalWrite(LED_WIN, LOW);
+  digitalWrite(LED_LOSE, LOW);
+  noTone(BUZZER_LOSE);
+
+  unsigned long now = millis();
+  readInputMs = now;
+  constructBinaryMs = now;
+  checkWinConditionMs = now;
+  updateTimerMs = now;
+  updateLCDDisplayMs = now;
+  showWrongMessageMs = now;
+  pushInfoMs = now;
+  updateIndicatorsMs = now;
+
+  lastKnownBinary[0] = '\0';
+  lastKnownTime = -1;
+  constructBinary();
+  updateLCDDisplay();
+
+  Serial.println("Game restarted via UDP command.");
+}
+
+void listenForCommands() {
+  if (WiFi.status() != WL_AP_CONNECTED) return;
+
+  int packetSize = udp.parsePacket();
+  if (packetSize > 0) {
+    char packetBuffer[64];
+    int len = udp.read(packetBuffer, sizeof(packetBuffer) - 1);
+    if (len > 0) {
+      packetBuffer[len] = '\0';
+      // Strip trailing newline/carriage return if sent by Unity
+      while (len > 0 && (packetBuffer[len - 1] == '\n' || packetBuffer[len - 1] == '\r')) {
+        packetBuffer[--len] = '\0';
+      }
+
+      Serial.print("Received UDP command: ");
+      Serial.println(packetBuffer);
+
+      if (strcmp(packetBuffer, "RESTART") == 0) {
+        restartGame();
+      }
+    }
   }
 }
 
 void setup() {
   Serial.begin(115200);
+  delay(1500);
+  Serial.println("1. Starting setup");
 
   timeLeft = GAME_TIME;
   currentState = ACTIVE;
@@ -259,15 +326,10 @@ void setup() {
   updateIndicatorsMs = millis();
   timerCountDown = MAX_TIME_COUNTDOWN;
 
-  pinMode(APin, INPUT);
-  pinMode(BPin, INPUT);
-  pinMode(CPin, INPUT);
-  pinMode(DPin, INPUT);
-  pinMode(EPin, INPUT);
-  pinMode(FPin, INPUT);
-  pinMode(GPin, INPUT);
-  pinMode(HPin, INPUT);
-  pinMode(CheckPin, INPUT);
+  for (int i = 0; i < 8; i++) {
+    pinMode(bitPins[i], INPUT_PULLUP);
+  }
+  pinMode(CheckPin, INPUT_PULLUP);
 
   pinMode(LED_PROX_1, OUTPUT);
   pinMode(LED_PROX_2, OUTPUT);
@@ -276,20 +338,32 @@ void setup() {
   pinMode(LED_LOSE, OUTPUT);
   pinMode(BUZZER_LOSE, OUTPUT);
 
+
+  Serial.println("2. Init LCD");
   lcd.init();
   lcd.backlight();
-
   lcd.setCursor(0, 0); lcd.print("Value: ");
   lcd.setCursor(0, 1); lcd.print("READY");
+
+  Serial.println("3. Starting AP");
+  int status = WiFi.beginAP(SSID, PASS);
+  Serial.print("AP status: ");
+  Serial.println(status); // Should be 7 (WL_AP_LISTENING)
+
+  udp.begin(UDP_PORT);
+  Serial.println("4. Setup complete");
+
+  Serial.println("WiFi Access Point has started.");
 }
 
 void loop() {
-  if (waitMillis(&readInputMs, 100) && currentState != ENDED) readInput();
+  listenForCommands();
+  if (waitMillis(&readInputMs, 50) && currentState != ENDED) readInput();
   if (waitMillis(&constructBinaryMs, 100) && currentState != ENDED) constructBinary();
   if (waitMillis(&checkWinConditionMs, 100) && currentState != ENDED) checkWinCondition();
   if (waitMillis(&updateIndicatorsMs, 100)) updateProximityIndicators();
   if (waitMillis(&updateTimerMs, timerCountDown) && currentState != ENDED) updateTimer();
   if (waitMillis(&updateLCDDisplayMs, 200)) updateLCDDisplay();
   if (waitMillis(&showWrongMessageMs, 200)) showWrongMessage();
-  if (waitMillis(&pushInfoMs, 50)) checkAndPushUART();
+  if (waitMillis(&pushInfoMs, 50)) broadcastState();
 }
