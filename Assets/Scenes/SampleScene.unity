@@ -4098,6 +4098,16 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 1d7a912f15341f74988753ea070395b1, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::GameHandler
+  udpPort: 8888
+  latestData:
+    state: 0
+    win: 0
+    wrong: 0
+    time: 0
+    val: 0
+    p1: 0
+    p2: 0
+    p3: 0
   bitLigts:
   - {fileID: 9110451}
   - {fileID: 99970332}
@@ -4115,8 +4125,11 @@ MonoBehaviour:
   - {fileID: 853023734}
   - {fileID: 1634160254}
   timeDisplay: {fileID: 207035009}
+  timeChange: -1
   gameStateDisplay: {fileID: 586091289}
   Door: {fileID: 247469355}
+  switchState: 0000000000000000000000000000000000000000000000000000000000000000
+  proximityState: 000000000000000000000000
 --- !u!1 &359939525
 GameObject:
   m_ObjectHideFlags: 0
